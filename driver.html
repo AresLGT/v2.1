@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="uk">
+    <head>
+        <meta charset="UTF-8" />
+        <meta
+            name="viewport"
+            content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
+        />
+        <title>Кабінет Водія</title>
+        <script src="https://telegram.org/js/telegram-web-app.js"></script>
+        <style>
+            body {
+                font-family: sans-serif;
+                margin: 0;
+                padding: 15px;
+                background: #f0f2f5;
+                color: #000;
+                padding-bottom: 50px;
+            }
+            .card {
+                background: #fff;
+                padding: 15px;
+                border-radius: 12px;
+                margin-bottom: 10px;
+                box-shadow: 0 2px 5px rgba(0, 0, 0, 0.05);
+                position: relative;
+            }
+            .badge {
+                display: inline-block;
+                padding: 5px 10px;
+                border-radius: 6px;
+                font-size: 12px;
+                font-weight: bold;
+                color: white;
+                margin-bottom: 10px;
+            }
+            .label {
+                font-size: 10px;
+                color: #888;
+                text-transform: uppercase;
+                margin-top: 5px;
+            }
+            .addr {
+                font-size: 15px;
+                font-weight: 600;
+                line-height: 1.3;
+            }
+            .btn {
+                width: 100%;
+                padding: 12px;
+                border: none;
+                border-radius: 8px;
+                background: #2ea043;
+                color: white;
+                font-weight: bold;
+                font-size: 16px;
+                margin-top: 10px;
+                cursor: pointer;
+            }
+            .active-card {
+                border: 2px solid #2ea043;
+                background: #f0fff4;
+            }
+            .link-switch {
+                text-align: center;
+                margin-top: 20px;
+                font-size: 14px;
+            }
+            a {
+                color: #777;
+                text-decoration: none;
+            }
+        </style>
+    </head>
+    <body>
+        <h3 style="text-align: center; margin-top: 0">🚖 Ефір замовлень</h3>
+
+        <div id="current-job"></div>
+
+        <div id="list">Завантаження...</div>
+
+        <div class="link-switch">
+            <a href="client.html">🙋‍♂️ Замовити послугу собі</a>
+        </div>
+
+        <script>
+            const tg = window.Telegram.WebApp;
+            tg.ready();
+            tg.expand();
+
+            // Запобігаємо згасанню екрану, поки водій дивиться на замовлення
+            if (tg.keepScreenOn) tg.keepScreenOn = true;
+
+            const driverId = tg.initDataUnsafe?.user?.id;
+            let myOrderId = null;
+            let previousOrderCount = 0;
+
+            // Звук для нових замовлень
+            const soundNewOrder = new Audio("alert.mp3");
+
+            // --- 1. ПЕРЕВІРКА СТАНУ ПРИ ЗАВАНТАЖЕННІ ---
+            // Це дозволяє відновити екран "В роботі", якщо водій перезавантажив додаток
+            if (driverId) {
+                fetch(`/current-order/${driverId}`)
+                    .then((r) => r.json())
+                    .then((state) => {
+                        if (state.found && state.role === "driver") {
+                            // Якщо сервер каже, що ми зайняті - відновлюємо інтерфейс
+                            restoreActiveOrder(state.order);
+                        }
+                    })
+                    .catch((err) =>
+                        console.error("Error checking state:", err),
+                    );
+            }
+
+            // Функція для стилів бейджів (Вантаж/Таксі)
+            function getBadge(type) {
+                let color = "#3390ec";
+                if (type && type.includes("Вантаж")) color = "#d32f2f";
+                if (type && type.includes("Таксі")) color = "#f9a825";
+                if (type && type.includes("Буксир")) color = "#e64a19";
+                return `<span class="badge" style="background:${color}">${type}</span>`;
+            }
+
+            // --- 2. ОТРИМАННЯ СПИСКУ ЗАМОВЛЕНЬ ---
+            function update() {
+                // Якщо у нас вже є замовлення, не оновлюємо загальний список
+                if (myOrderId) return;
+
+                fetch("/get-orders")
+                    .then((r) => r.json())
+                    .then((orders) => {
+                        const list = document.getElementById("list");
+                        list.style.display = "block";
+                        list.innerHTML = orders.length
+                            ? ""
+                            : '<p style="text-align:center;color:#999">Замовлень немає...</p>';
+
+                        // Граємо звук, якщо з'явилось щось нове
+                        if (orders.length > previousOrderCount) {
+                            soundNewOrder.play().catch((e) => {});
+                            tg.HapticFeedback.notificationOccurred("warning");
+                        }
+                        previousOrderCount = orders.length;
+
+                        orders.forEach((o) => {
+                            const div = document.createElement("div");
+                            div.className = "card";
+                            div.innerHTML = `
+                        ${getBadge(o.serviceType)}
+                        <div class="label">Звідки</div><div class="addr">📍 ${o.fromAddress}</div>
+                        <div class="label">Куди</div><div class="addr">🏁 ${o.toAddress}</div>
+                        <button class="btn" onclick="take(${o.id})">Прийняти</button>
+                    `;
+                            list.appendChild(div);
+                        });
+                    });
+            }
+
+            // --- 3. ПРИЙНЯТТЯ ЗАМОВЛЕННЯ ---
+            window.take = (id) => {
+                tg.HapticFeedback.impactOccurred("heavy");
+                fetch("/accept-order", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ orderId: id, driverId }),
+                })
+                    .then((r) => r.json())
+                    .then((res) => {
+                        if (res.message === "Success") {
+                            // Перезавантажуємо сторінку.
+                            // Скрипт зверху (fetch /current-order) спрацює і покаже активне вікно.
+                            location.reload();
+                        } else {
+                            tg.showAlert("Замовлення вже зайняте!");
+                            update(); // Оновити список, щоб прибрати старе
+                        }
+                    });
+            };
+
+            // --- 4. ВІДМАЛЮВАННЯ АКТИВНОГО ЗАМОВЛЕННЯ ---
+            function restoreActiveOrder(order) {
+                myOrderId = order.id;
+                // Ховаємо загальний список
+                document.getElementById("list").style.display = "none";
+
+                // Показуємо картку "В роботі"
+                document.getElementById("current-job").innerHTML = `
+                <div class="card active-card">
+                    <h3 style="color:green;margin-top:0;text-align:center">🚀 В роботі</h3>
+                    <p style="text-align:center"><b>${order.serviceType}</b></p>
+                    <div class="label">Звідки</div><div class="addr">📍 ${order.fromAddress}</div>
+                    <div class="label">Куди</div><div class="addr">🏁 ${order.toAddress}</div>
+                    <br>
+                    <p style="text-align:center; font-size:14px; color:#555">
+                        Зв'яжіться з клієнтом через Telegram.
+                    </p>
+                    <button class="btn" style="background:#3390ec" onclick="tg.close()">💬 Чат з клієнтом</button>
+                    <br>
+                    <button class="btn" style="background:#555" onclick="finishOrder(${order.id})">🏁 Завершити</button>
+                </div>
+            `;
+            }
+
+            // --- 5. ЗАВЕРШЕННЯ ЗАМОВЛЕННЯ ---
+            function finishOrder(id) {
+                if (!confirm("Завершити поїздку?")) return;
+
+                fetch("/finish-order", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ orderId: id }),
+                })
+                    .then((r) => r.json())
+                    .then(() => {
+                        // Оновлюємо сторінку, стане чисто
+                        location.reload();
+                    });
+            }
+
+            // Запускаємо оновлення списку кожні 2 секунди
+            setInterval(update, 2000);
+            update();
+        </script>
+    </body>
+</html>
